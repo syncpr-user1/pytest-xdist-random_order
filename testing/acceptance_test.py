@@ -1250,13 +1250,15 @@ class TestIsoScope:
                         setup_context: DistributedSetupContext) -> None:
                     # Initialize the System Under Test for all the test cases in
                     # this test class and store state in `setup_context.client_dir`.
-    
+                    pass
+
                 @classmethod
                 def revert_system_under_test(
                         cls,
-                        teardown_context: DistributedTeardownContext)
+                        teardown_context: DistributedTeardownContext):
                     # Fetch state from `teardown_context.client_dir` and revert
                     # changes made by `patch_system_under_test()`.
+                    pass
 
                 @pytest.mark.parametrize('i', range(5))
                 def test(self, i):
@@ -1269,9 +1271,9 @@ class TestIsoScope:
         result = pytester.runpytest("-n2", "--dist=isoscope", "-v")
 
         print("ZZZ outlines")
-        print(pprint.pprint(result.outlines, indent=4))
+        pprint.pprint(result.outlines, indent=4)
         print("ZZZ errlines")
-        print(pprint.pprint(result.errlines, indent=4))
+        pprint.pprint(result.errlines, indent=4)
         assert False
 
     def test_by_module(self, pytester: pytest.Pytester) -> None:
