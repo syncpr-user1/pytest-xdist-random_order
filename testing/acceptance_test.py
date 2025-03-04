@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import pprint
 import re
 import shutil
 from typing import cast
@@ -1199,6 +1200,80 @@ def test_internal_errors_propagate_to_controller(pytester: pytest.Pytester) -> N
 
 
 class TestIsoScope:
+    def test_distributed_setup_teardown_coordination(
+        self, pytester: pytest.Pytester
+    ) -> None:
+        """
+        The isoscope scheduler provides a distributed coordination mechanism
+        for Scope-level Resource Setup/Teardown with the following guarantees:
+            1. Resource Setup is performed exactly once per test Scope.
+            2. Resource Teardown is performed exactly once per test Scope.
+            3. Resource Setup of the executing test Scope completes BEFORE
+                execution of the Scope's tests.
+            4. Resource Teardown phase of the executing test Scope begins after
+                completion of all tests of the Scope.
+            5. Resource Setup of the next test Scope begins after completion of
+                the previous test Scope's Resource Teardown.
+        """
+        test_file = """
+            import pathlib
+            from uuid import uuid1
+            from typing import TYPE_CHECKING
+            import pytest
+            if TYPE_CHECKING:
+                from xdist.iso_scheduling_utils import (
+                    IsoSchedulingFixture,
+                    DistributedSetupContext,
+                    DistributedTeardownContext
+                )
+            class TestScopeA:
+                @classmethod
+                @pytest.fixture(scope='class', autouse=True)
+                def distributed_setup_and_teardown(
+                        cls,
+                        iso_scheduling: IsoSchedulingFixture
+                        request: pytest.FixtureRequest):
+                    with iso_scheduling.coordinate_setup_teardown(
+                            setup_request=request) as coordinator:
+                        # Distributed Setup
+                        coordinator.maybe_call_setup(cls.patch_system_under_test)
+                        try:
+                            # Yield control back to the XDist Worker to allow the
+                            # test cases to run
+                            yield
+                        finally:
+                            # Distributed Teardown
+                            coordinator.maybe_call_teardown(cls.revert_system_under_test)
+                @classmethod
+                def patch_system_under_test(
+                        cls,
+                        setup_context: DistributedSetupContext) -> None:
+                    # Initialize the System Under Test for all the test cases in
+                    # this test class and store state in `setup_context.client_dir`.
+    
+                @classmethod
+                def revert_system_under_test(
+                        cls,
+                        teardown_context: DistributedTeardownContext)
+                    # Fetch state from `teardown_context.client_dir` and revert
+                    # changes made by `patch_system_under_test()`.
+
+                @pytest.mark.parametrize('i', range(5))
+                def test(self, i):
+                    pass
+
+            class TestScopeB(TestScopeA):
+                pass
+        """
+        pytester.makepyfile(test_a=test_file, test_b=test_file)
+        result = pytester.runpytest("-n2", "--dist=isoscope", "-v")
+
+        print("ZZZ outlines")
+        print(pprint.pprint(result.outlines, indent=4))
+        print("ZZZ errlines")
+        print(pprint.pprint(result.errlines, indent=4))
+        assert False
+
     def test_by_module(self, pytester: pytest.Pytester) -> None:
         test_file = """
             import pytest
@@ -1342,7 +1417,7 @@ class TestIsoScope:
                 def test2(self):
                     pass
         """
-        pytester.makepyfile(test_a=test_file1, fence_tests=test_file2)
+        pytester.makepyfile(test_a=test_file1, test_fence_scopes=test_file2)
         result = pytester.runpytest("-n3", "--dist=isoscope", "-v")
 
         counts_by_worker_a = get_workers_and_test_count_by_prefix(
@@ -1355,10 +1430,10 @@ class TestIsoScope:
             assert counts_by_worker_a[worker] == 2
 
         counts_by_worker_fence_a = get_workers_and_test_count_by_prefix(
-            "fence_tests.py::TestFenceA", result.outlines
+            "test_fence_scopes.py::TestFenceA", result.outlines
         )
         counts_by_worker_fence_b = get_workers_and_test_count_by_prefix(
-            "fence_tests.py::TestFenceB", result.outlines
+            "test_fence_scopes.py::TestFenceB", result.outlines
         )
 
         assert len(counts_by_worker_fence_a) == 1
@@ -1366,6 +1441,50 @@ class TestIsoScope:
 
         assert len(counts_by_worker_fence_b) == 1
         assert next(iter(counts_by_worker_fence_b.values())) == 2
+
+    @pytest.mark.parametrize("num_tests", [1, 2, 3, 4, 5, 7])
+    def test_two_tests_min_per_worker_rule(
+        self, num_tests: int, pytester: pytest.Pytester
+    ) -> None:
+        """
+        isoscope allocates at least two tests per worker from the active scope,
+        unless the scope has only one test.
+        """
+        test_file1 = f"""
+            import pytest
+            @pytest.mark.parametrize('i', range({num_tests}))
+            def test(i):
+                pass
+        """
+        pytester.makepyfile(test_a=test_file1)
+        result = pytester.runpytest("-n2", "--dist=isoscope", "-v")
+
+        if num_tests == 1:
+            expected_worker_a_test_count = 1
+        elif num_tests == 2:
+            expected_worker_a_test_count = 2
+        elif num_tests == 3:
+            expected_worker_a_test_count = 3
+        elif num_tests == 4:
+            expected_worker_a_test_count = 2
+        elif num_tests == 5:
+            expected_worker_a_test_count = 3
+        elif num_tests == 7:
+            expected_worker_a_test_count = 4
+        else:
+            assert False, f"Unexpected {num_tests=}"
+
+        counts_by_worker_a = get_workers_and_test_count_by_prefix(
+            "test_a.py::test", result.outlines
+        )
+
+        counts_by_worker_a.setdefault("gw0", 0)
+        counts_by_worker_a.setdefault("gw1", 0)
+
+        assert set(counts_by_worker_a.values()) == {
+            expected_worker_a_test_count,
+            num_tests - expected_worker_a_test_count,
+        }
 
 
 class TestLoadScope:
