@@ -1,25 +1,18 @@
-from __future__ import annotations
-
-import shutil
-from typing import Callable
-from typing import Generator
-
 import execnet
 import pytest
-
+import shutil
+from typing import List
 
 pytest_plugins = "pytester"
 
 
 @pytest.fixture(autouse=True)
-def _divert_atexit(monkeypatch: pytest.MonkeyPatch) -> Generator[None, None, None]:
+def _divert_atexit(request, monkeypatch: pytest.MonkeyPatch):
     import atexit
 
     finalizers = []
 
-    def fake_register(
-        func: Callable[..., object], *args: object, **kwargs: object
-    ) -> None:
+    def fake_register(func, *args, **kwargs):
         finalizers.append((func, args, kwargs))
 
     monkeypatch.setattr(atexit, "register", fake_register)
@@ -31,7 +24,7 @@ def _divert_atexit(monkeypatch: pytest.MonkeyPatch) -> Generator[None, None, Non
         func(*args, **kwargs)
 
 
-def pytest_addoption(parser: pytest.Parser) -> None:
+def pytest_addoption(parser) -> None:
     parser.addoption(
         "--gx",
         action="append",
@@ -41,16 +34,16 @@ def pytest_addoption(parser: pytest.Parser) -> None:
 
 
 @pytest.fixture
-def specssh(request: pytest.FixtureRequest) -> str:
+def specssh(request) -> str:
     return getspecssh(request.config)
 
 
 # configuration information for tests
-def getgspecs(config: pytest.Config) -> list[execnet.XSpec]:
+def getgspecs(config) -> List[execnet.XSpec]:
     return [execnet.XSpec(spec) for spec in config.getvalueorskip("gspecs")]
 
 
-def getspecssh(config: pytest.Config) -> str:
+def getspecssh(config) -> str:  # type: ignore[return]
     xspecs = getgspecs(config)
     for spec in xspecs:
         if spec.ssh:
@@ -60,7 +53,7 @@ def getspecssh(config: pytest.Config) -> str:
     pytest.skip("need '--gx ssh=...'")
 
 
-def getsocketspec(config: pytest.Config) -> execnet.XSpec:
+def getsocketspec(config) -> execnet.XSpec:
     xspecs = getgspecs(config)
     for spec in xspecs:
         if spec.socket:

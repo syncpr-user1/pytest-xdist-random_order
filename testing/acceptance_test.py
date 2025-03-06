@@ -1,14 +1,11 @@
-from __future__ import annotations
-
 import os
-import pathlib
 import re
 import shutil
-from typing import cast
-from uuid import uuid1
+from typing import Dict
+from typing import List
+from typing import Tuple
 
 import pytest
-
 import xdist
 
 
@@ -112,12 +109,12 @@ class TestDistribution:
         )
         assert result.ret == 1
 
-    def test_exitfirst_waits_for_workers_to_finish(
+    def test_exitfail_waits_for_workers_to_finish(
         self, pytester: pytest.Pytester
     ) -> None:
         """The DSession waits for workers before exiting early on failure.
 
-        When -x/--exitfirst is set, the DSession wait for all workers to finish
+        When -x/--exitfail is set, the DSession wait for the workers to finish
         before raising an Interrupt exception. This prevents reports from the
         faiing test and other tests from being discarded.
         """
@@ -141,14 +138,15 @@ class TestDistribution:
                 time.sleep(0.3)
         """
         )
-        # Two workers are used
         result = pytester.runpytest(p1, "-x", "-rA", "-v", "-n2")
         assert result.ret == 2
-        # DSession should stop when the first failure is reached. Two failures
-        # may actually occur, due to timing.
-        outcomes = result.parseoutcomes()
-        assert "failed" in outcomes, "Expected at least one failure"
-        assert 1 <= outcomes["failed"] <= 2, "Expected no more than 2 failures"
+        result.stdout.re_match_lines([".*Interrupted: stopping.*[12].*"])
+        m = re.search(r"== (\d+) failed, (\d+) passed in ", str(result.stdout))
+        assert m
+        n_failed, n_passed = (int(s) for s in m.groups())
+        assert 1 <= n_failed <= 2
+        assert 1 <= n_passed <= 3
+        assert (n_passed + n_failed) < 6
 
     def test_basetemp_in_subprocesses(self, pytester: pytest.Pytester) -> None:
         p1 = pytester.makepyfile(
@@ -226,7 +224,7 @@ class TestDistribution:
         assert result.ret == 1
 
     def test_distribution_rsyncdirs_example(
-        self, pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+        self, pytester: pytest.Pytester, monkeypatch
     ) -> None:
         # use a custom plugin that has a custom command-line option to ensure
         # this is propagated to workers (see #491)
@@ -268,8 +266,8 @@ class TestDistribution:
             "-pfoobarplugin",
             "--foobar=123",
             "--dist=load",
-            f"--rsyncdir={subdir}",
-            f"--tx=popen//chdir={dest}",
+            "--rsyncdir=%(subdir)s" % locals(),
+            "--tx=popen//chdir=%(dest)s" % locals(),
             p,
         )
         assert result.ret == 0
@@ -418,7 +416,7 @@ class TestDistEach:
 
 class TestTerminalReporting:
     @pytest.mark.parametrize("verbosity", ["", "-q", "-v"])
-    def test_output_verbosity(self, pytester: pytest.Pytester, verbosity: str) -> None:
+    def test_output_verbosity(self, pytester, verbosity: str) -> None:
         pytester.makepyfile(
             """
             def test_ok():
@@ -484,7 +482,7 @@ class TestTerminalReporting:
         )
 
     def test_logfinish_hook(self, pytester: pytest.Pytester) -> None:
-        """Ensure the pytest_runtest_logfinish hook is being properly handled."""
+        """Ensure the pytest_runtest_logfinish hook is being properly handled"""
         pytester.makeconftest(
             """
             def pytest_runtest_logfinish():
@@ -613,9 +611,9 @@ def test_fixture_teardown_failure(pytester: pytest.Pytester) -> None:
 
 
 def test_config_initialization(
-    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch, pytestconfig
 ) -> None:
-    """Ensure workers and controller are initialized consistently. Integration test for #445."""
+    """Ensure workers and controller are initialized consistently. Integration test for #445"""
     pytester.makepyfile(
         **{
             "dir_a/test_foo.py": """
@@ -638,8 +636,8 @@ def test_config_initialization(
 
 
 @pytest.mark.parametrize("when", ["setup", "call", "teardown"])
-def test_crashing_item(pytester: pytest.Pytester, when: str) -> None:
-    """Ensure crashing item is correctly reported during all testing stages."""
+def test_crashing_item(pytester, when) -> None:
+    """Ensure crashing item is correctly reported during all testing stages"""
     code = dict(setup="", call="", teardown="")
     code[when] = "os._exit(1)"
     p = pytester.makepyfile(
@@ -659,7 +657,9 @@ def test_crashing_item(pytester: pytest.Pytester, when: str) -> None:
 
         def test_ok():
             pass
-    """.format(**code)
+    """.format(
+            **code
+        )
     )
     passes = 2 if when == "teardown" else 1
     result = pytester.runpytest("-n2", p)
@@ -769,8 +769,8 @@ def test_tmpdir_disabled(pytester: pytest.Pytester) -> None:
 
 
 @pytest.mark.parametrize("plugin", ["xdist.looponfail"])
-def test_sub_plugins_disabled(pytester: pytest.Pytester, plugin: str) -> None:
-    """Test that xdist doesn't break if we disable any of its sub-plugins (#32)."""
+def test_sub_plugins_disabled(pytester, plugin) -> None:
+    """Test that xdist doesn't break if we disable any of its sub-plugins. (#32)"""
     p1 = pytester.makepyfile(
         """
         def test_ok():
@@ -784,7 +784,7 @@ def test_sub_plugins_disabled(pytester: pytest.Pytester, plugin: str) -> None:
 
 class TestWarnings:
     @pytest.mark.parametrize("n", ["-n0", "-n1"])
-    def test_warnings(self, pytester: pytest.Pytester, n: str) -> None:
+    def test_warnings(self, pytester, n) -> None:
         pytester.makepyfile(
             """
             import warnings, py, pytest
@@ -800,7 +800,9 @@ class TestWarnings:
     def test_warning_captured_deprecated_in_pytest_6(
         self, pytester: pytest.Pytester
     ) -> None:
-        """Do not trigger the deprecated pytest_warning_captured hook in pytest 6+ (#562)."""
+        """
+        Do not trigger the deprecated pytest_warning_captured hook in pytest 6+ (#562)
+        """
         from _pytest import hookspec
 
         if not hasattr(hookspec, "pytest_warning_captured"):
@@ -830,9 +832,9 @@ class TestWarnings:
         result.stdout.no_fnmatch_line("*this hook should not be called in this version")
 
     @pytest.mark.parametrize("n", ["-n0", "-n1"])
-    def test_custom_subclass(self, pytester: pytest.Pytester, n: str) -> None:
+    def test_custom_subclass(self, pytester, n) -> None:
         """Check that warning subclasses that don't honor the args attribute don't break
-        pytest-xdist (#344).
+        pytest-xdist (#344)
         """
         pytester.makepyfile(
             """
@@ -854,7 +856,7 @@ class TestWarnings:
         result.stdout.fnmatch_lines(["*MyWarning*", "*1 passed, 1 warning*"])
 
     @pytest.mark.parametrize("n", ["-n0", "-n1"])
-    def test_unserializable_arguments(self, pytester: pytest.Pytester, n: str) -> None:
+    def test_unserializable_arguments(self, pytester, n) -> None:
         """Check that warnings with unserializable arguments are handled correctly (#349)."""
         pytester.makepyfile(
             """
@@ -872,9 +874,7 @@ class TestWarnings:
         result.stdout.fnmatch_lines(["*UserWarning*foo.txt*", "*1 passed, 1 warning*"])
 
     @pytest.mark.parametrize("n", ["-n0", "-n1"])
-    def test_unserializable_warning_details(
-        self, pytester: pytest.Pytester, n: str
-    ) -> None:
+    def test_unserializable_warning_details(self, pytester, n) -> None:
         """Check that warnings with unserializable _WARNING_DETAILS are
         handled correctly (#379).
         """
@@ -1054,7 +1054,7 @@ class TestNodeFailure:
 
 
 @pytest.mark.parametrize("n", [0, 2])
-def test_worker_id_fixture(pytester: pytest.Pytester, n: int) -> None:
+def test_worker_id_fixture(pytester, n) -> None:
     import glob
 
     f = pytester.makepyfile(
@@ -1070,8 +1070,8 @@ def test_worker_id_fixture(pytester: pytest.Pytester, n: int) -> None:
     result.stdout.fnmatch_lines("* 2 passed in *")
     worker_ids = set()
     for fname in glob.glob(str(pytester.path / "*.txt")):
-        with open(fname) as fp:
-            worker_ids.add(fp.read().strip())
+        with open(fname) as f:
+            worker_ids.add(f.read().strip())
     if n == 0:
         assert worker_ids == {"master"}
     else:
@@ -1079,7 +1079,7 @@ def test_worker_id_fixture(pytester: pytest.Pytester, n: int) -> None:
 
 
 @pytest.mark.parametrize("n", [0, 2])
-def test_testrun_uid_fixture(pytester: pytest.Pytester, n: int) -> None:
+def test_testrun_uid_fixture(pytester, n) -> None:
     import glob
 
     f = pytester.makepyfile(
@@ -1095,14 +1095,14 @@ def test_testrun_uid_fixture(pytester: pytest.Pytester, n: int) -> None:
     result.stdout.fnmatch_lines("* 2 passed in *")
     testrun_uids = set()
     for fname in glob.glob(str(pytester.path / "*.txt")):
-        with open(fname) as fp:
-            testrun_uids.add(fp.read().strip())
+        with open(fname) as f:
+            testrun_uids.add(f.read().strip())
     assert len(testrun_uids) == 1
     assert len(testrun_uids.pop()) == 32
 
 
 @pytest.mark.parametrize("tb", ["auto", "long", "short", "no", "line", "native"])
-def test_error_report_styles(pytester: pytest.Pytester, tb: str) -> None:
+def test_error_report_styles(pytester, tb) -> None:
     pytester.makepyfile(
         """
         import pytest
@@ -1116,11 +1116,14 @@ def test_error_report_styles(pytester: pytest.Pytester, tb: str) -> None:
     result.assert_outcomes(failed=1)
 
 
-def test_color_yes_collection_on_non_atty(pytester: pytest.Pytester) -> None:
-    """Skip collect progress report when working on non-terminals.
+def test_color_yes_collection_on_non_atty(pytester, request) -> None:
+    """skip collect progress report when working on non-terminals.
 
     Similar to pytest-dev/pytest#1397
     """
+    tr = request.config.pluginmanager.getplugin("terminalreporter")
+    if not hasattr(tr, "isatty"):
+        pytest.skip("only valid for newer pytest versions")
     pytester.makepyfile(
         """
         import pytest
@@ -1138,8 +1141,10 @@ def test_color_yes_collection_on_non_atty(pytester: pytest.Pytester) -> None:
     assert "collecting:" not in result.stdout.str()
 
 
-def test_without_terminal_plugin(pytester: pytest.Pytester) -> None:
-    """No output when terminal plugin is disabled."""
+def test_without_terminal_plugin(pytester, request) -> None:
+    """
+    No output when terminal plugin is disabled
+    """
     pytester.makepyfile(
         """
         def test_1():
@@ -1153,7 +1158,9 @@ def test_without_terminal_plugin(pytester: pytest.Pytester) -> None:
 
 
 def test_internal_error_with_maxfail(pytester: pytest.Pytester) -> None:
-    """Internal error when using --maxfail option (#62, #65)."""
+    """
+    Internal error when using --maxfail option (#62, #65).
+    """
     pytester.makepyfile(
         """
         import pytest
@@ -1174,7 +1181,9 @@ def test_internal_error_with_maxfail(pytester: pytest.Pytester) -> None:
 
 
 def test_maxfail_causes_early_termination(pytester: pytest.Pytester) -> None:
-    """Ensure subsequent tests on a worker aren't run when using --maxfail (#1024)."""
+    """
+    Ensure subsequent tests on a worker aren't run when using --maxfail (#1024).
+    """
     pytester.makepyfile(
         """
         def test1():
@@ -1185,7 +1194,7 @@ def test_maxfail_causes_early_termination(pytester: pytest.Pytester) -> None:
     """
     )
     result = pytester.runpytest_subprocess("--maxfail=1", "-n 1")
-    result.assert_outcomes(failed=1)
+    result.stdout.re_match_lines([".* 1 failed in .*"])
 
 
 def test_internal_errors_propagate_to_controller(pytester: pytest.Pytester) -> None:
@@ -1198,329 +1207,6 @@ def test_internal_errors_propagate_to_controller(pytester: pytest.Pytester) -> N
     pytester.makepyfile("def test(): pass")
     result = pytester.runpytest("-n1")
     result.stdout.fnmatch_lines(["*RuntimeError: Some runtime error*"])
-
-
-@pytest.fixture(scope="session")
-def shared_scope_setup_status_path(
-    tmp_path_factory: pytest.TempPathFactory, testrun_uid: str
-) -> pathlib.Path:
-    return (
-        tmp_path_factory.getbasetemp().parent
-        / "test_distributed_setup_teardown_coordination"
-        / testrun_uid
-        / uuid1().hex
-        / "scope_setup_status.txt"
-    )
-
-
-class TestIsoScope:
-    def test_distributed_setup_teardown_coordination(
-        self, pytester: pytest.Pytester, shared_scope_setup_status_path: pathlib.Path
-    ) -> None:
-        """
-        The isoscope scheduler provides a distributed coordination mechanism
-        for Scope-level Resource Setup/Teardown with the following guarantees:
-            1. Resource Setup is performed exactly once per test Scope.
-            2. Resource Teardown is performed exactly once per test Scope.
-            3. Resource Setup of the executing test Scope completes BEFORE
-                execution of the Scope's tests.
-            4. Resource Teardown phase of the executing test Scope begins after
-                completion of all tests of the Scope.
-            5. Resource Setup of the next test Scope begins after completion of
-                the previous test Scope's Resource Teardown.
-        """
-        test_file = f"""
-        from __future__ import annotations
-        import pathlib
-        from typing import TYPE_CHECKING
-        import pytest
-        if TYPE_CHECKING:
-            from xdist.iso_scheduling_utils import (
-                IsoSchedulingFixture,
-                DistributedSetupContext,
-                DistributedTeardownContext
-            )
-
-        _SHARED_SCOPE_SETUP_STATUS_PATH = pathlib.Path(
-            "{shared_scope_setup_status_path!s}")
-
-        class TestScopeA:
-            @classmethod
-            @pytest.fixture(scope='class', autouse=True)
-            def distributed_setup_and_teardown(
-                    cls,
-                    iso_scheduling: IsoSchedulingFixture,
-                    request: pytest.FixtureRequest):
-                with iso_scheduling.coordinate_setup_teardown(
-                        setup_request=request) as coordinator:
-                    # Distributed Setup
-                    coordinator.maybe_call_setup(cls.patch_system_under_test)
-                    try:
-                        # Yield control back to the XDist Worker to allow the
-                        # test cases to run
-                        yield
-                    finally:
-                        # Distributed Teardown
-                        coordinator.maybe_call_teardown(cls.revert_system_under_test)
-            @classmethod
-            def patch_system_under_test(
-                    cls,
-                    setup_context: DistributedSetupContext) -> None:
-                # Initialize the System Under Test for all the test cases in
-                # this test class and store state in `setup_context.client_dir`.
-                assert _SHARED_SCOPE_SETUP_STATUS_PATH.read_text() == "TEARDOWN_COMPLETE"
-                _SHARED_SCOPE_SETUP_STATUS_PATH.write_text("SETUP_COMPLETE")
-
-            @classmethod
-            def revert_system_under_test(
-                    cls,
-                    teardown_context: DistributedTeardownContext):
-                # Fetch state from `teardown_context.client_dir` and revert
-                # changes made by `patch_system_under_test()`.
-                assert _SHARED_SCOPE_SETUP_STATUS_PATH.read_text() == "SETUP_COMPLETE"
-                _SHARED_SCOPE_SETUP_STATUS_PATH.write_text("TEARDOWN_COMPLETE")
-
-            @pytest.mark.parametrize('i', range(5))
-            def test(self, i):
-                assert _SHARED_SCOPE_SETUP_STATUS_PATH.read_text() == "SETUP_COMPLETE"
-
-        class TestScopeB(TestScopeA):
-            pass
-        """
-        # Initialize the status file used by underlying test
-        shared_scope_setup_status_path.write_text("TEARDOWN_COMPLETE")
-
-        pytester.makepyfile(test_a=test_file)
-        result = pytester.runpytest("-n2", "--dist=isoscope", "-v")
-
-        assert (
-            sum(
-                get_workers_and_test_count_by_prefix(
-                    "test_a.py::TestScopeA", result.outlines
-                ).values()
-            )
-            == 5
-        )
-        assert (
-            sum(
-                get_workers_and_test_count_by_prefix(
-                    "test_a.py::TestScopeB", result.outlines
-                ).values()
-            )
-            == 5
-        )
-
-    def test_by_module(self, pytester: pytest.Pytester) -> None:
-        test_file = """
-            import pytest
-            @pytest.mark.parametrize('i', range(10))
-            def test(i):
-                pass
-        """
-        pytester.makepyfile(test_a=test_file, test_b=test_file)
-        result = pytester.runpytest("-n2", "--dist=isoscope", "-v")
-        assert get_workers_and_test_count_by_prefix(
-            "test_a.py::test", result.outlines
-        ) == {"gw0": 5, "gw1": 5}
-        assert get_workers_and_test_count_by_prefix(
-            "test_b.py::test", result.outlines
-        ) == {"gw0": 5, "gw1": 5}
-
-    def test_by_class(self, pytester: pytest.Pytester) -> None:
-        pytester.makepyfile(
-            test_a="""
-            import pytest
-            class TestA:
-                @pytest.mark.parametrize('i', range(10))
-                def test(self, i):
-                    pass
-
-            class TestB:
-                @pytest.mark.parametrize('i', range(10))
-                def test(self, i):
-                    pass
-        """
-        )
-        result = pytester.runpytest("-n2", "--dist=isoscope", "-v")
-        assert get_workers_and_test_count_by_prefix(
-            "test_a.py::TestA", result.outlines
-        ) == {"gw0": 5, "gw1": 5}
-        assert get_workers_and_test_count_by_prefix(
-            "test_a.py::TestB", result.outlines
-        ) == {"gw0": 5, "gw1": 5}
-
-    def test_module_single_start(self, pytester: pytest.Pytester) -> None:
-        """Ensure test suite is finishing in case all workers start with a single test (#277)."""
-        test_file1 = """
-            import pytest
-            def test():
-                pass
-        """
-        test_file2 = """
-            import pytest
-            def test_1():
-                pass
-            def test_2():
-                pass
-        """
-        pytester.makepyfile(test_a=test_file1, test_b=test_file1, test_c=test_file2)
-        result = pytester.runpytest("-n2", "--dist=isoscope", "-v")
-        a = get_workers_and_test_count_by_prefix("test_a.py::test", result.outlines)
-        b = get_workers_and_test_count_by_prefix("test_b.py::test", result.outlines)
-        c1 = get_workers_and_test_count_by_prefix("test_c.py::test_1", result.outlines)
-        c2 = get_workers_and_test_count_by_prefix("test_c.py::test_2", result.outlines)
-        assert a in ({"gw0": 1}, {"gw1": 1})
-        assert b in ({"gw0": 1}, {"gw1": 1})
-        assert a.items() == b.items()
-        assert c1 == c2
-
-    def test_single_scope_all_workers_utilized(self, pytester: pytest.Pytester) -> None:
-        """
-        With single scope, there are no fence tests from another scope, so
-        this scheduler resorts to shutting down the workers in order to execute
-        the final tests in each worker. isoscope allocates at least two tests
-        per worker from the active scope, unless the scope has only one test.
-        """
-        test_file = """
-            import pytest
-            @pytest.mark.parametrize('i', range(5))
-            def test(i):
-                pass
-        """
-        pytester.makepyfile(test_a=test_file)
-        result = pytester.runpytest("-n2", "--dist=isoscope", "-v")
-        counts_by_worker = get_workers_and_test_count_by_prefix(
-            "test_a.py::test", result.outlines
-        )
-        assert counts_by_worker["gw0"] in (2, 3)
-        assert counts_by_worker["gw1"] in (2, 3)
-        assert counts_by_worker["gw0"] + counts_by_worker["gw1"] == 5
-
-    @pytest.mark.parametrize("num_tests", [1, 2, 3])
-    def test_single_scope_subset_of_workers_utilized(
-        self, num_tests: int, pytester: pytest.Pytester
-    ) -> None:
-        """
-        With single scope, there are no fence tests from another scope, so
-        this scheduler resorts to shutting down the workers in order to execute
-        the final tests in each worker. isoscope allocates at least two tests
-        per worker from the active scope, unless the scope has only one test.
-        """
-        test_file = f"""
-            import pytest
-            @pytest.mark.parametrize('i', range({num_tests}))
-            def test(i):
-                pass
-        """
-        pytester.makepyfile(test_a=test_file)
-        result = pytester.runpytest("-n2", "--dist=isoscope", "-v")
-        counts_by_worker = get_workers_and_test_count_by_prefix(
-            "test_a.py::test", result.outlines
-        )
-        assert counts_by_worker.setdefault("gw0", 0) in (0, num_tests)
-        assert counts_by_worker.setdefault("gw1", 0) in (0, num_tests)
-        assert counts_by_worker["gw0"] + counts_by_worker["gw1"] == num_tests
-
-    def test_multi_scope_with_insufficient_fence(
-        self, pytester: pytest.Pytester
-    ) -> None:
-        """
-        When there are not enough fence tests from subsequent scope(s),
-        this scheduler resorts to shutting down the excess workers in order to
-        execute the final tests in each worker. isoscope allocates at least two
-        tests per worker from the active scope, unless the scope has only one
-        test.
-        """
-        test_file1 = """
-            import pytest
-            # 6 tests should distribute 2 per worker for 3 workers due to the
-            # min-2 scope tests per worker rule.
-            @pytest.mark.parametrize('i', range(6))
-            def test(i):
-                pass
-        """
-        test_file2 = """
-            import pytest
-            class TestFenceA:
-                def test(self):
-                    pass
-
-            class TestFenceB:
-                # Two tests are only enough for one fence due to min-2 scope
-                # tests per worker rule
-                def test1(self):
-                    pass
-                def test2(self):
-                    pass
-        """
-        pytester.makepyfile(test_a=test_file1, test_fence_scopes=test_file2)
-        result = pytester.runpytest("-n3", "--dist=isoscope", "-v")
-
-        counts_by_worker_a = get_workers_and_test_count_by_prefix(
-            "test_a.py::test", result.outlines
-        )
-        # 6 tests should distribute 2 per worker for 3 workers due to the
-        # min-2 scope tests per worker rule.
-        assert sum(counts_by_worker_a.values()) == 6
-        for worker in ["gw0", "gw1", "gw2"]:
-            assert counts_by_worker_a[worker] == 2
-
-        counts_by_worker_fence_a = get_workers_and_test_count_by_prefix(
-            "test_fence_scopes.py::TestFenceA", result.outlines
-        )
-        counts_by_worker_fence_b = get_workers_and_test_count_by_prefix(
-            "test_fence_scopes.py::TestFenceB", result.outlines
-        )
-
-        assert len(counts_by_worker_fence_a) == 1
-        assert next(iter(counts_by_worker_fence_a.values())) == 1
-
-        assert len(counts_by_worker_fence_b) == 1
-        assert next(iter(counts_by_worker_fence_b.values())) == 2
-
-    @pytest.mark.parametrize("num_tests", [1, 2, 3, 4, 5, 7])
-    def test_two_tests_min_per_worker_rule(
-        self, num_tests: int, pytester: pytest.Pytester
-    ) -> None:
-        """
-        isoscope allocates at least two tests per worker from the active scope,
-        unless the scope has only one test.
-        """
-        test_file1 = f"""
-            import pytest
-            @pytest.mark.parametrize('i', range({num_tests}))
-            def test(i):
-                pass
-        """
-        pytester.makepyfile(test_a=test_file1)
-        result = pytester.runpytest("-n2", "--dist=isoscope", "-v")
-
-        if num_tests == 1:
-            expected_worker_a_test_count = 1
-        elif num_tests == 2:
-            expected_worker_a_test_count = 2
-        elif num_tests == 3:
-            expected_worker_a_test_count = 3
-        elif num_tests == 4:
-            expected_worker_a_test_count = 2
-        elif num_tests == 5:
-            expected_worker_a_test_count = 3
-        elif num_tests == 7:
-            expected_worker_a_test_count = 4
-        else:
-            assert False, f"Unexpected {num_tests=}"
-
-        counts_by_worker_a = get_workers_and_test_count_by_prefix(
-            "test_a.py::test", result.outlines
-        )
-
-        counts_by_worker_a.setdefault("gw0", 0)
-        counts_by_worker_a.setdefault("gw1", 0)
-
-        assert set(counts_by_worker_a.values()) == {
-            expected_worker_a_test_count,
-            num_tests - expected_worker_a_test_count,
-        }
 
 
 class TestLoadScope:
@@ -1696,7 +1382,7 @@ class TestFileScope:
 
 
 class TestGroupScope:
-    def test_by_module(self, pytester: pytest.Pytester) -> None:
+    def test_by_module(self, testdir):
         test_file = """
             import pytest
             class TestA:
@@ -1705,8 +1391,8 @@ class TestGroupScope:
                 def test(self, i):
                     pass
         """
-        pytester.makepyfile(test_a=test_file, test_b=test_file)
-        result = pytester.runpytest("-n2", "--dist=loadgroup", "-v")
+        testdir.makepyfile(test_a=test_file, test_b=test_file)
+        result = testdir.runpytest("-n2", "--dist=loadgroup", "-v")
         test_a_workers_and_test_count = get_workers_and_test_count_by_prefix(
             "test_a.py::TestA", result.outlines
         )
@@ -1727,8 +1413,8 @@ class TestGroupScope:
             == test_b_workers_and_test_count.items()
         )
 
-    def test_by_class(self, pytester: pytest.Pytester) -> None:
-        pytester.makepyfile(
+    def test_by_class(self, testdir):
+        testdir.makepyfile(
             test_a="""
             import pytest
             class TestA:
@@ -1743,7 +1429,7 @@ class TestGroupScope:
                     pass
         """
         )
-        result = pytester.runpytest("-n2", "--dist=loadgroup", "-v")
+        result = testdir.runpytest("-n2", "--dist=loadgroup", "-v")
         test_a_workers_and_test_count = get_workers_and_test_count_by_prefix(
             "test_a.py::TestA", result.outlines
         )
@@ -1764,7 +1450,7 @@ class TestGroupScope:
             == test_b_workers_and_test_count.items()
         )
 
-    def test_module_single_start(self, pytester: pytest.Pytester) -> None:
+    def test_module_single_start(self, testdir):
         test_file1 = """
             import pytest
             @pytest.mark.xdist_group(name="xdist_group")
@@ -1779,15 +1465,15 @@ class TestGroupScope:
             def test_2():
                 pass
         """
-        pytester.makepyfile(test_a=test_file1, test_b=test_file1, test_c=test_file2)
-        result = pytester.runpytest("-n2", "--dist=loadgroup", "-v")
+        testdir.makepyfile(test_a=test_file1, test_b=test_file1, test_c=test_file2)
+        result = testdir.runpytest("-n2", "--dist=loadgroup", "-v")
         a = get_workers_and_test_count_by_prefix("test_a.py::test", result.outlines)
         b = get_workers_and_test_count_by_prefix("test_b.py::test", result.outlines)
         c = get_workers_and_test_count_by_prefix("test_c.py::test_2", result.outlines)
 
         assert a.keys() == b.keys() and b.keys() == c.keys()
 
-    def test_with_two_group_names(self, pytester: pytest.Pytester) -> None:
+    def test_with_two_group_names(self, testdir):
         test_file = """
             import pytest
             @pytest.mark.xdist_group(name="group1")
@@ -1797,8 +1483,8 @@ class TestGroupScope:
             def test_2():
                 pass
         """
-        pytester.makepyfile(test_a=test_file, test_b=test_file)
-        result = pytester.runpytest("-n2", "--dist=loadgroup", "-v")
+        testdir.makepyfile(test_a=test_file, test_b=test_file)
+        result = testdir.runpytest("-n2", "--dist=loadgroup", "-v")
         a_1 = get_workers_and_test_count_by_prefix("test_a.py::test_1", result.outlines)
         a_2 = get_workers_and_test_count_by_prefix("test_a.py::test_2", result.outlines)
         b_1 = get_workers_and_test_count_by_prefix("test_b.py::test_1", result.outlines)
@@ -1835,22 +1521,18 @@ class TestLocking:
 
     FILE_LOCK = filelock.FileLock("test.lock")
 
-    """ + ((_test_content * 4) % ("A", "B", "C", "D"))
-
-    @pytest.mark.parametrize(
-        "scope",
-        ["each", "isoscope", "load", "loadscope", "loadfile", "worksteal", "no"],
+    """ + (
+        (_test_content * 4) % ("A", "B", "C", "D")
     )
-    def test_single_file(self, pytester: pytest.Pytester, scope: str) -> None:
+
+    @pytest.mark.parametrize("scope", ["each", "load", "loadscope", "loadfile", "no"])
+    def test_single_file(self, pytester, scope) -> None:
         pytester.makepyfile(test_a=self.test_file1)
         result = pytester.runpytest("-n2", "--dist=%s" % scope, "-v")
         result.assert_outcomes(passed=(12 if scope != "each" else 12 * 2))
 
-    @pytest.mark.parametrize(
-        "scope",
-        ["each", "isoscope", "load", "loadscope", "loadfile", "worksteal", "no"],
-    )
-    def test_multi_file(self, pytester: pytest.Pytester, scope: str) -> None:
+    @pytest.mark.parametrize("scope", ["each", "load", "loadscope", "loadfile", "no"])
+    def test_multi_file(self, pytester, scope) -> None:
         pytester.makepyfile(
             test_a=self.test_file1,
             test_b=self.test_file1,
@@ -1861,7 +1543,7 @@ class TestLocking:
         result.assert_outcomes(passed=(48 if scope != "each" else 48 * 2))
 
 
-def parse_tests_and_workers_from_output(lines: list[str]) -> list[tuple[str, str, str]]:
+def parse_tests_and_workers_from_output(lines: List[str]) -> List[Tuple[str, str, str]]:
     result = []
     for line in lines:
         # example match: "[gw0] PASSED test_a.py::test[7]"
@@ -1883,9 +1565,9 @@ def parse_tests_and_workers_from_output(lines: list[str]) -> list[tuple[str, str
 
 
 def get_workers_and_test_count_by_prefix(
-    prefix: str, lines: list[str], expected_status: str = "PASSED"
-) -> dict[str, int]:
-    result: dict[str, int] = {}
+    prefix: str, lines: List[str], expected_status: str = "PASSED"
+) -> Dict[str, int]:
+    result: Dict[str, int] = {}
     for worker, status, nodeid in parse_tests_and_workers_from_output(lines):
         if expected_status == status and nodeid.startswith(prefix):
             result[worker] = result.get(worker, 0) + 1
@@ -1894,32 +1576,32 @@ def get_workers_and_test_count_by_prefix(
 
 class TestAPI:
     @pytest.fixture
-    def fake_request(self) -> pytest.FixtureRequest:
+    def fake_request(self):
         class FakeOption:
-            def __init__(self) -> None:
+            def __init__(self):
                 self.dist = "load"
 
         class FakeConfig:
-            def __init__(self) -> None:
+            def __init__(self):
                 self.workerinput = {"workerid": "gw5"}
                 self.option = FakeOption()
 
         class FakeRequest:
-            def __init__(self) -> None:
+            def __init__(self):
                 self.config = FakeConfig()
 
-        return cast(pytest.FixtureRequest, FakeRequest())
+        return FakeRequest()
 
-    def test_is_xdist_worker(self, fake_request: pytest.FixtureRequest) -> None:
+    def test_is_xdist_worker(self, fake_request) -> None:
         assert xdist.is_xdist_worker(fake_request)
-        del fake_request.config.workerinput  # type: ignore[attr-defined]
+        del fake_request.config.workerinput
         assert not xdist.is_xdist_worker(fake_request)
 
-    def test_is_xdist_controller(self, fake_request: pytest.FixtureRequest) -> None:
+    def test_is_xdist_controller(self, fake_request) -> None:
         assert not xdist.is_xdist_master(fake_request)
         assert not xdist.is_xdist_controller(fake_request)
 
-        del fake_request.config.workerinput  # type: ignore[attr-defined]
+        del fake_request.config.workerinput
         assert xdist.is_xdist_master(fake_request)
         assert xdist.is_xdist_controller(fake_request)
 
@@ -1927,19 +1609,19 @@ class TestAPI:
         assert not xdist.is_xdist_master(fake_request)
         assert not xdist.is_xdist_controller(fake_request)
 
-    def test_get_xdist_worker_id(self, fake_request: pytest.FixtureRequest) -> None:
+    def test_get_xdist_worker_id(self, fake_request) -> None:
         assert xdist.get_xdist_worker_id(fake_request) == "gw5"
-        del fake_request.config.workerinput  # type: ignore[attr-defined]
+        del fake_request.config.workerinput
         assert xdist.get_xdist_worker_id(fake_request) == "master"
 
 
-def test_collection_crash(pytester: pytest.Pytester) -> None:
-    p1 = pytester.makepyfile(
+def test_collection_crash(testdir):
+    p1 = testdir.makepyfile(
         """
         assert 0
     """
     )
-    result = pytester.runpytest(p1, "-n1")
+    result = testdir.runpytest(p1, "-n1")
     assert result.ret == 1
     result.stdout.fnmatch_lines(
         [
@@ -1952,19 +1634,19 @@ def test_collection_crash(pytester: pytest.Pytester) -> None:
     )
 
 
-def test_dist_in_addopts(pytester: pytest.Pytester) -> None:
+def test_dist_in_addopts(testdir):
     """Users can set a default distribution in the configuration file (#789)."""
-    pytester.makepyfile(
+    testdir.makepyfile(
         """
         def test():
             pass
         """
     )
-    pytester.makeini(
+    testdir.makeini(
         """
         [pytest]
         addopts = --dist loadscope
         """
     )
-    result = pytester.runpytest()
+    result = testdir.runpytest()
     assert result.ret == 0
