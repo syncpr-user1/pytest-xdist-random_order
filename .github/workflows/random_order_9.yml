@@ -53,11 +53,11 @@ jobs:
           #   python: "3.10"
 
     steps:
-    # - uses: actions/checkout@v4
+    # - uses: actions/checkout@v5
     # - name: Build and Check Package
     #   uses: hynek/build-and-inspect-python-package@v2.4
     
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v5
       with:
         # Needed to fetch tags, which are required by setuptools-scm.
         fetch-depth: 0
@@ -69,7 +69,7 @@ jobs:
     #     path: dist
 
     - name: Set up Python
-      uses: actions/setup-python@v5
+      uses: actions/setup-python@v6
       with:
         python-version: ${{ matrix.python }}
 
@@ -102,7 +102,7 @@ jobs:
       with:
         path: ${{ github.workspace }}/.tox/${{ github.workflow }}/.pytest_cache/v/pytest_ranking_data
         key: pytest-ranking-cache-${{ github.workflow }}-${{ runner.os }}-${{ matrix.python }}-${{ github.run_id }}
-    - uses: actions/upload-artifact@v4
+    - uses: actions/upload-artifact@v5
       if: always()
       with:
           name: pytest-ranking upload test report json
